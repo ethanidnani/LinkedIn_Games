@@ -391,6 +391,27 @@ function renderWeekChart(complete){
       maxVal = Math.max(maxVal, t1, t2);
     }
   });
+
+  // Per-day-of-week historical averages (e.g. "what does a typical Saturday look
+  // like"), across all complete rounds ever logged — this is the baseline, and
+  // since later-week puzzles tend to run harder, it usually climbs toward the
+  // weekend rather than sitting flat.
+  const byDowTotals = {};
+  complete.forEach(r=>{
+    const dname = dow(r.date);
+    const t1=r.scores.p1.reduce((a,b)=>a+b,0), t2=r.scores.p2.reduce((a,b)=>a+b,0);
+    (byDowTotals[dname]=byDowTotals[dname]||{p1:[],p2:[]}).p1.push(t1);
+    byDowTotals[dname].p2.push(t2);
+  });
+  const dowAvg = (dname, player) => {
+    const arr = byDowTotals[dname] ? byDowTotals[dname][player] : null;
+    return (arr && arr.length) ? arr.reduce((a,b)=>a+b,0)/arr.length : null;
+  };
+  Object.keys(byDowTotals).forEach(dname=>{
+    const a1 = dowAvg(dname,'p1'), a2 = dowAvg(dname,'p2');
+    if(a1!==null) maxVal = Math.max(maxVal, a1);
+    if(a2!==null) maxVal = Math.max(maxVal, a2);
+  });
   const xFor = i => padL + (i/(days.length-1))*(w-padL-padR);
   const yFor = v => padT + (1 - v/maxVal)*(h-padT-padB);
 
@@ -411,8 +432,20 @@ function renderWeekChart(complete){
     return `<line x1="${padL}" y1="${y}" x2="${w-padR}" y2="${y}" stroke="var(--line)" stroke-width="1"/><text x="2" y="${y+3}" font-size="9" fill="var(--sub)">${val}</text>`;
   }).join('');
 
+  const avgPts1=[], avgPts2=[];
+  days.forEach((d,i)=>{
+    const dname = dow(d);
+    const a1 = dowAvg(dname,'p1'), a2 = dowAvg(dname,'p2');
+    if(a1!==null) avgPts1.push(`${xFor(i)},${yFor(a1)}`);
+    if(a2!==null) avgPts2.push(`${xFor(i)},${yFor(a2)}`);
+  });
+  const avgLine1 = avgPts1.length>1 ? `<polyline points="${avgPts1.join(' ')}" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="5,4" opacity="0.6"/>` : '';
+  const avgLine2 = avgPts2.length>1 ? `<polyline points="${avgPts2.join(' ')}" fill="none" stroke="var(--lose)" stroke-width="1.5" stroke-dasharray="5,4" opacity="0.6"/>` : '';
+
   const svg = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;">
     ${gridLines}
+    ${avgLine1}
+    ${avgLine2}
     ${hasData ? `<polyline points="${pts1.join(' ')}" fill="none" stroke="var(--accent)" stroke-width="2"/>` : ''}
     ${hasData ? `<polyline points="${pts2.join(' ')}" fill="none" stroke="var(--lose)" stroke-width="2"/>` : ''}
     ${labels.join('')}
@@ -420,6 +453,7 @@ function renderWeekChart(complete){
   <div class="small" style="margin-top:6px;">
     <span style="color:var(--accent);font-weight:700;">●</span> ${settings.p1Name}
     &nbsp;&nbsp;<span style="color:var(--lose);font-weight:700;">●</span> ${settings.p2Name}
+    &nbsp;&nbsp;<span style="opacity:.6;">– – –</span> their typical score for that day of week
   </div>`;
   $('weekChart').innerHTML = hasData ? svg : '<div class="small">No complete rounds yet this week.</div>';
 }
