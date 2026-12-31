@@ -25,7 +25,7 @@ input[type=text],input[type=number],input[type=date]{
   background:var(--bg);color:var(--text);font-family:-apple-system,sans-serif;font-size:.95rem;
 }
 .row{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
-.games-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-top:8px;}
+.games-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(54px,1fr));gap:8px;margin-top:8px;}
 .games-grid input{padding:8px 6px;text-align:center;}
 .playerblock{border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:10px;}
 .playerblock h3{margin:0 0 4px;font-size:.9rem;font-family:-apple-system,sans-serif;}
@@ -87,8 +87,6 @@ td:first-child,th:first-child{text-align:left;}
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script>
-// ======= 1. PASTE YOUR FIREBASE CONFIG HERE (see setup steps) =======
-
 const firebaseConfig = {
   apiKey: "AIzaSyAzUUDXvejhaOKT-CYt9_GXyWNzeHkMFHo",
   authDomain: "linkedin-games-tracker-a573e.firebaseapp.com",
@@ -98,35 +96,70 @@ const firebaseConfig = {
   appId: "1:399718156259:web:5d0048deebf6a0fbf242d6",
   measurementId: "G-ST0BG54DK0"
 };
-// ======================================================================
 
 firebase.initializeApp(firebaseConfig);
 const db = firebase.firestore();
 
-const FIXED_SETTINGS = {
-  p1Name: "Ethan",
-  p2Name: "Ryan",
-  games: ["Wend", "Zip", "Patches", "Tango", "Queens"]
+const FIXED_SETTINGS = { p1Name: "Ethan", p2Name: "Ryan" };
+
+// Game lineups: OLD_GAMES applies to rounds before the cutover date (unchanged,
+// so past history still lines up correctly). NEW_GAMES applies from the cutover
+// date onward and adds Sumbreak as the first game. Change the date below if you
+// want the new lineup to start on a different day.
+const OLD_GAMES = ["Wend", "Zip", "Patches", "Tango", "Queens"];
+const NEW_GAMES = ["Sumbreak", "Wend", "Zip", "Patches", "Tango", "Queens"];
+const GAMES_CUTOVER_DATE = "2026-12-30";
+
+function gamesForDate(dateStr){
+  return dateStr >= GAMES_CUTOVER_DATE ? NEW_GAMES : OLD_GAMES;
 }
 
 let settings=null, rounds=[];
 const $=id=>document.getElementById(id);
 
-function buildScoreInputs(container, games){ container.innerHTML = games.map((g,i)=>`<div><div class="small" style="text-align:center">${g}</div><input type="number" min="0" id="${container.id}_${i}"></div>`).join(''); }
+// ---- PST-aware date/time helpers (fixes the "rolls to next day early" bug) ----
+function pstNow(){
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone:'America/Los_Angeles', year:'numeric', month:'2-digit', day:'2-digit',
+    hour:'2-digit', minute:'2-digit', hour12:false
+  }).formatToParts(new Date());
+  const get = t => parts.find(p=>p.type===t).value;
+  return { year:+get('year'), month:+get('month'), day:+get('day'), hour:+get('hour')===24?0:+get('hour'), minute:+get('minute') };
+}
+function pstDateString(){
+  const p = pstNow();
+  const pad = n => String(n).padStart(2,'0');
+  return `${p.year}-${pad(p.month)}-${pad(p.day)}`;
+}
+function forfeitDeadlinePassed(dateStr){
+  // Deadline is 1:00 AM PST on the day after dateStr.
+  const d = new Date(dateStr+'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate()+1);
+  const deadlineDate = d.toISOString().slice(0,10);
+  const nowDate = pstDateString();
+  if(nowDate > deadlineDate) return true;
+  if(nowDate < deadlineDate) return false;
+  const now = pstNow();
+  return (now.hour*60+now.minute) >= 60; // past 1:00 AM on the deadline date
+}
 
-function applySettings(s){ 
+function buildScoreInputs(container, games){
+  container.innerHTML = games.map((g,i)=>`<div><div class="small" style="text-align:center">${g}</div><input type="number" min="0" id="${container.id}_${i}"></div>`).join('');
+}
+
+function applySettings(s){
   settings = s;
   $('whoOpt1').textContent = settings.p1Name;
   $('whoOpt2').textContent = settings.p2Name;
-  buildScoreInputs($('myInputs'), settings.games);
   $('subtitle').textContent = `${settings.p1Name} vs ${settings.p2Name} — daily puzzle scores, lowest wins`;
 }
 
 async function saveRound(){
   const date=$('entryDate').value; if(!date){ $('saveMsg').textContent='Pick a date first.'; return; }
   const who = $('whoAmI').value;
-  const scores=[0,1,2,3,4].map(i=>Number($('myInputs_'+i).value));
-  if(scores.some(isNaN)){ $('saveMsg').textContent='Fill in all 5 scores.'; return; }
+  const games = gamesForDate(date);
+  const scores = games.map((g,i)=>Number($('myInputs_'+i).value));
+  if(scores.some(isNaN)){ $('saveMsg').textContent='Fill in all scores.'; return; }
   await db.collection('rounds').doc(date).set({ date, scores:{ [who]: scores } }, { merge:true });
   $('saveMsg').textContent='Saved — hidden until the other player logs too.';
   setTimeout(()=>$('saveMsg').textContent='',3500);
@@ -134,39 +167,78 @@ async function saveRound(){
 
 function dow(dateStr){ const d=new Date(dateStr+'T00:00:00'); return ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][d.getDay()]; }
 
+function cellsForRound(r){
+  const games = gamesForDate(r.date);
+  return NEW_GAMES.map(g=>{
+    const i = games.indexOf(g);
+    if(i===-1) return `<td>–/–</td>`;
+    const v1 = r.scores.p1 ? r.scores.p1[i] : '–';
+    const v2 = r.scores.p2 ? r.scores.p2[i] : '–';
+    return `<td>${v1}/${v2}</td>`;
+  }).join('');
+}
+
+function rowFor(r){
+  const has1=!!r.scores.p1, has2=!!r.scores.p2;
+  const cells = cellsForRound(r);
+  if(has1 && has2){
+    const t1=r.scores.p1.reduce((a,b)=>a+b,0), t2=r.scores.p2.reduce((a,b)=>a+b,0);
+    const winner = t1<t2?settings.p1Name:(t2<t1?settings.p2Name:'Tie');
+    const cls = winner===settings.p1Name?'win':(winner===settings.p2Name?'lose':'tie');
+    return `<tr><td>${r.date}</td><td>${dow(r.date)}</td>${cells}<td>${t1}/${t2}</td><td class="${cls}">${winner}</td></tr>`;
+  }
+  if((has1||has2) && forfeitDeadlinePassed(r.date)){
+    const winner = has1?settings.p1Name:settings.p2Name;
+    const cls = has1?'win':'lose';
+    return `<tr><td>${r.date}</td><td>${dow(r.date)}</td>${cells}<td colspan="2" class="${cls}">${winner} (forfeit)</td></tr>`;
+  }
+  if(!has1 && !has2 && forfeitDeadlinePassed(r.date)){
+    return `<tr><td>${r.date}</td><td>${dow(r.date)}</td>${cells}<td colspan="2" class="tie">Not played</td></tr>`;
+  }
+  const waitingOn = (!has1 && !has2) ? `${settings.p1Name} & ${settings.p2Name}` : (has1?settings.p2Name:settings.p1Name);
+  return `<tr><td>${r.date}</td><td>${dow(r.date)}</td>${cells}<td colspan="2" class="tie">Waiting on ${waitingOn}</td></tr>`;
+}
+
 function render(){
   if(!settings) return;
   const sorted=[...rounds].sort((a,b)=>a.date<b.date?1:-1);
-  const games=settings.games;
   const complete = sorted.filter(r=>r.scores.p1 && r.scores.p2);
-
-  $('historyTable').querySelector('thead').innerHTML=`<tr><th>Date</th><th>Day</th>${games.map(g=>`<th>${g}<br><span style="font-weight:400">${settings.p1Name[0]}/${settings.p2Name[0]}</span></th>`).join('')}<th>Total</th><th>Winner</th></tr>`;
-  let wins1=0, wins2=0, ties=0;
-  complete.forEach(r=>{
-    const t1=r.scores.p1.reduce((a,b)=>a+b,0), t2=r.scores.p2.reduce((a,b)=>a+b,0);
-    if(t1<t2) wins1++; else if(t2<t1) wins2++; else ties++;
-  });
-  $('historyTable').querySelector('tbody').innerHTML = sorted.map(r=>{
+  const decided = sorted.filter(r=>{
     const has1=!!r.scores.p1, has2=!!r.scores.p2;
-    if(has1 && has2){
+    if(has1&&has2) return true;
+    return (has1||has2) && forfeitDeadlinePassed(r.date);
+  });
+
+  $('historyTable').querySelector('thead').innerHTML=`<tr><th>Date</th><th>Day</th>${NEW_GAMES.map(g=>`<th>${g}<br><span style="font-weight:400">${settings.p1Name[0]}/${settings.p2Name[0]}</span></th>`).join('')}<th>Total</th><th>Winner</th></tr>`;
+
+  let wins1=0, wins2=0, ties=0;
+  decided.forEach(r=>{
+    const has1=!!r.scores.p1, has2=!!r.scores.p2;
+    if(has1&&has2){
       const t1=r.scores.p1.reduce((a,b)=>a+b,0), t2=r.scores.p2.reduce((a,b)=>a+b,0);
-      let winner = t1<t2?settings.p1Name:(t2<t1?settings.p2Name:'Tie');
-      const cells=games.map((g,i)=>`<td>${r.scores.p1[i]}/${r.scores.p2[i]}</td>`).join('');
-      return `<tr><td>${r.date}</td><td>${dow(r.date)}</td>${cells}<td>${t1}/${t2}</td><td class="${winner===settings.p1Name?'win':winner===settings.p2Name?'lose':'tie'}">${winner}</td></tr>`;
+      if(t1<t2) wins1++; else if(t2<t1) wins2++; else ties++;
+    } else {
+      if(has1) wins1++; else wins2++;
     }
-    const waitingOn = has1 ? settings.p2Name : settings.p1Name;
-    const blanks = games.map(()=>`<td>–</td>`).join('');
-    return `<tr><td>${r.date}</td><td>${dow(r.date)}</td>${blanks}<td colspan="2" class="tie">Waiting on ${waitingOn}</td></tr>`;
-  }).join('');
+  });
+
+  $('historyTable').querySelector('tbody').innerHTML = sorted.map(rowFor).join('');
   $('historyMsg').classList.toggle('hide', sorted.length>0);
   $('historyTable').classList.toggle('hide', sorted.length===0);
-  $('recordLine').innerHTML = complete.length ? `<b>${settings.p1Name} ${wins1}</b> — <b>${wins2} ${settings.p2Name}</b>${ties?` (${ties} tie${ties>1?'s':''})`:''} across ${complete.length} day${complete.length>1?'s':''}` : 'Log a few rounds to see the record.';
+  $('recordLine').innerHTML = decided.length ? `<b>${settings.p1Name} ${wins1}</b> — <b>${wins2} ${settings.p2Name}</b>${ties?` (${ties} tie${ties>1?'s':''})`:''} across ${decided.length} day${decided.length>1?'s':''}` : 'Log a few rounds to see the record.';
 
-  const gAvg={p1:games.map(()=>[]), p2:games.map(()=>[])};
-  complete.forEach(r=>{ r.scores.p1.forEach((v,i)=>gAvg.p1[i].push(v)); r.scores.p2.forEach((v,i)=>gAvg.p2[i].push(v)); });
+  const gAvg={p1:NEW_GAMES.map(()=>[]), p2:NEW_GAMES.map(()=>[])};
+  complete.forEach(r=>{
+    const games = gamesForDate(r.date);
+    games.forEach((g,i)=>{
+      const idx = NEW_GAMES.indexOf(g);
+      gAvg.p1[idx].push(r.scores.p1[i]);
+      gAvg.p2[idx].push(r.scores.p2[i]);
+    });
+  });
   const avg=arr=>arr.length?(arr.reduce((a,b)=>a+b,0)/arr.length):null;
   $('gameStatTable').querySelector('thead').innerHTML=`<tr><th>Game</th><th>${settings.p1Name}</th><th>${settings.p2Name}</th><th>Edge</th></tr>`;
-  $('gameStatTable').querySelector('tbody').innerHTML = games.map((g,i)=>{
+  $('gameStatTable').querySelector('tbody').innerHTML = NEW_GAMES.map((g,i)=>{
     const a1=avg(gAvg.p1[i]), a2=avg(gAvg.p2[i]);
     let edge='—'; if(a1!==null&&a2!==null) edge = a1<a2?settings.p1Name:(a2<a1?settings.p2Name:'Tie');
     return `<tr><td>${g}</td><td>${a1!==null?a1.toFixed(1):'–'}</td><td>${a2!==null?a2.toFixed(1):'–'}</td><td>${edge}</td></tr>`;
@@ -179,10 +251,15 @@ function render(){
   $('dowTable').querySelector('tbody').innerHTML = order.filter(d=>byDow[d]).map(d=>`<tr><td>${d}</td><td>${avg(byDow[d].p1).toFixed(1)}</td><td>${avg(byDow[d].p2).toFixed(1)}</td></tr>`).join('') || '<tr><td class="small" colspan="3">No data yet</td></tr>';
 }
 
-$('entryDate').valueAsDate = new Date();
+$('entryDate').value = pstDateString();
+buildScoreInputs($('myInputs'), gamesForDate($('entryDate').value));
+$('entryDate').addEventListener('change', ()=>{
+  buildScoreInputs($('myInputs'), gamesForDate($('entryDate').value));
+});
 applySettings(FIXED_SETTINGS);
 render();
 db.collection('rounds').onSnapshot(snap=>{ rounds = snap.docs.map(d=>d.data()); render(); });
+setInterval(render, 60000); // re-check forfeit deadlines once a minute even with no new data
 </script>
 </body>
 </html>
