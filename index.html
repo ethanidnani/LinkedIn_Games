@@ -4,6 +4,12 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>LinkedIn Games Tracker</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#2f6f4f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Puzzle Tracker">
 <style>
 :root{
   --bg:#f6f5f2; --card:#ffffff; --text:#1c1b19; --sub:#6b6862; --line:#e6e3dd;
@@ -50,6 +56,9 @@ td:first-child,th:first-child{text-align:left;}
 <div class="wrap">
   <h1>LinkedIn Games Tracker</h1>
   <div class="tag" id="subtitle">Loading…</div>
+  <div id="reminderBanner" class="card hide" style="border-color:var(--lose);">
+    <span class="small" id="reminderText" style="font-size:.9rem;"></span>
+  </div>
 
   <div class="card">
     <h2>Log today's scores</h2>
@@ -63,12 +72,19 @@ td:first-child,th:first-child{text-align:left;}
     <div class="playerblock"><div class="games-grid" id="myInputs"></div></div>
     <button onclick="saveRound()">Save scores</button>
     <span id="saveMsg" class="small"></span>
+    <div style="margin-top:10px;">
+      <button type="button" class="settings-toggle" style="float:none;" id="notifBtn" onclick="enableReminders()">Enable evening reminders</button>
+    </div>
   </div>
 
   <div class="card">
     <h2>History</h2>
     <div class="scroll"><table id="historyTable"><thead></thead><tbody></tbody></table></div>
     <div id="historyMsg" class="msg hide">No rounds logged yet.</div>
+    <details id="olderDetails" class="hide" style="margin-top:10px;">
+      <summary id="olderSummary" class="small" style="cursor:pointer;">Show older rounds</summary>
+      <div class="scroll" style="margin-top:8px;"><table id="olderTable"><thead></thead><tbody></tbody></table></div>
+    </details>
   </div>
 
   <div class="card">
@@ -80,6 +96,22 @@ td:first-child,th:first-child{text-align:left;}
       <div><div class="small" style="margin-bottom:6px;">Average total by day of week</div>
         <div class="scroll"><table id="dowTable"><thead></thead><tbody></tbody></table></div></div>
     </div>
+  </div>
+
+  <div class="card">
+    <h2>Streaks</h2>
+    <div id="streakLine" class="small" style="font-size:.95rem;"></div>
+  </div>
+
+  <div class="card">
+    <h2>This week's trend</h2>
+    <div class="small" style="margin-bottom:8px;">Total score per day, lower is better</div>
+    <div id="weekChart"></div>
+  </div>
+
+  <div class="card">
+    <h2>Fun stats</h2>
+    <div id="funStats" class="small" style="font-size:.9rem;line-height:1.7;"></div>
   </div>
 </div>
 
@@ -167,6 +199,15 @@ async function saveRound(){
 
 function dow(dateStr){ const d=new Date(dateStr+'T00:00:00'); return ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][d.getDay()]; }
 
+// Monday of the week containing dateStr (ISO week start), as YYYY-MM-DD.
+function mondayOf(dateStr){
+  const d = new Date(dateStr+'T00:00:00');
+  const day = d.getDay(); // 0=Sun..6=Sat
+  const diff = (day===0 ? -6 : 1-day);
+  d.setDate(d.getDate()+diff);
+  return d.toISOString().slice(0,10);
+}
+
 function cellsForRound(r){
   const games = gamesForDate(r.date);
   return NEW_GAMES.map(g=>{
@@ -209,7 +250,9 @@ function render(){
     return (has1||has2) && forfeitDeadlinePassed(r.date);
   });
 
-  $('historyTable').querySelector('thead').innerHTML=`<tr><th>Date</th><th>Day</th>${NEW_GAMES.map(g=>`<th>${g}<br><span style="font-weight:400">${settings.p1Name[0]}/${settings.p2Name[0]}</span></th>`).join('')}<th>Total</th><th>Winner</th></tr>`;
+  const headerHtml = `<tr><th>Date</th><th>Day</th>${NEW_GAMES.map(g=>`<th>${g}<br><span style="font-weight:400">${settings.p1Name[0]}/${settings.p2Name[0]}</span></th>`).join('')}<th>Total</th><th>Winner</th></tr>`;
+  $('historyTable').querySelector('thead').innerHTML = headerHtml;
+  $('olderTable').querySelector('thead').innerHTML = headerHtml;
 
   let wins1=0, wins2=0, ties=0;
   decided.forEach(r=>{
@@ -222,9 +265,14 @@ function render(){
     }
   });
 
-  $('historyTable').querySelector('tbody').innerHTML = sorted.map(rowFor).join('');
+  const recent = sorted.slice(0,7);
+  const older = sorted.slice(7);
+  $('historyTable').querySelector('tbody').innerHTML = recent.map(rowFor).join('');
+  $('olderTable').querySelector('tbody').innerHTML = older.map(rowFor).join('');
   $('historyMsg').classList.toggle('hide', sorted.length>0);
   $('historyTable').classList.toggle('hide', sorted.length===0);
+  $('olderDetails').classList.toggle('hide', older.length===0);
+  $('olderSummary').textContent = `Show older rounds (${older.length})`;
   $('recordLine').innerHTML = decided.length ? `<b>${settings.p1Name} ${wins1}</b> — <b>${wins2} ${settings.p2Name}</b>${ties?` (${ties} tie${ties>1?'s':''})`:''} across ${decided.length} day${decided.length>1?'s':''}` : 'Log a few rounds to see the record.';
 
   const gAvg={p1:NEW_GAMES.map(()=>[]), p2:NEW_GAMES.map(()=>[])};
@@ -249,6 +297,166 @@ function render(){
   const order=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   $('dowTable').querySelector('thead').innerHTML=`<tr><th>Day</th><th>${settings.p1Name}</th><th>${settings.p2Name}</th></tr>`;
   $('dowTable').querySelector('tbody').innerHTML = order.filter(d=>byDow[d]).map(d=>`<tr><td>${d}</td><td>${avg(byDow[d].p1).toFixed(1)}</td><td>${avg(byDow[d].p2).toFixed(1)}</td></tr>`).join('') || '<tr><td class="small" colspan="3">No data yet</td></tr>';
+
+  renderStreaks(decided);
+  renderFunStats(complete);
+  renderWeekChart(complete);
+  checkReminder();
+}
+
+// ---- Streaks ----
+function renderStreaks(decidedDesc){
+  // decidedDesc is newest-first; walk oldest-first to track longest streaks,
+  // then separately read the trailing run (from the newest end) for "current".
+  const asc = [...decidedDesc].reverse();
+  const winnerKey = r=>{
+    if(r.scores.p1 && r.scores.p2){
+      const t1=r.scores.p1.reduce((a,b)=>a+b,0), t2=r.scores.p2.reduce((a,b)=>a+b,0);
+      return t1<t2?'p1':(t2<t1?'p2':'tie');
+    }
+    return r.scores.p1 ? 'p1' : 'p2'; // forfeit: whoever logged wins
+  };
+  let longest1=0, longest2=0, cur1=0, cur2=0;
+  asc.forEach(r=>{
+    const w = winnerKey(r);
+    if(w==='p1'){ cur1++; cur2=0; longest1=Math.max(longest1,cur1); }
+    else if(w==='p2'){ cur2++; cur1=0; longest2=Math.max(longest2,cur2); }
+    else { cur1=0; cur2=0; }
+  });
+  let currentPlayer=null, currentLen=0;
+  for(const r of decidedDesc){
+    const w = winnerKey(r);
+    if(w==='tie') break;
+    if(currentPlayer===null){ currentPlayer=w; currentLen=1; }
+    else if(w===currentPlayer){ currentLen++; }
+    else break;
+  }
+  if(!decidedDesc.length){
+    $('streakLine').textContent = 'No decided rounds yet.';
+    return;
+  }
+  const curName = currentPlayer==='p1'?settings.p1Name:(currentPlayer==='p2'?settings.p2Name:null);
+  const curText = curName ? `<b>${curName}</b> is on a ${currentLen}-win streak right now.` : 'No current streak (last round was a tie).';
+  $('streakLine').innerHTML = `${curText}<br>Longest ever — ${settings.p1Name}: <b>${longest1}</b>, ${settings.p2Name}: <b>${longest2}</b>.`;
+}
+
+// ---- Fun stats: closest/biggest margin, deviation from own average ----
+function renderFunStats(complete){
+  if(!complete.length){ $('funStats').textContent = 'Log a few complete rounds to see fun stats.'; return; }
+  let closest=null, biggest=null;
+  complete.forEach(r=>{
+    const t1=r.scores.p1.reduce((a,b)=>a+b,0), t2=r.scores.p2.reduce((a,b)=>a+b,0);
+    const margin = Math.abs(t1-t2);
+    if(!closest || margin<closest.margin) closest = {date:r.date, margin, t1, t2};
+    if(!biggest || margin>biggest.margin) biggest = {date:r.date, margin, t1, t2};
+  });
+  const totals1 = complete.map(r=>r.scores.p1.reduce((a,b)=>a+b,0));
+  const totals2 = complete.map(r=>r.scores.p2.reduce((a,b)=>a+b,0));
+  const mean = arr=>arr.reduce((a,b)=>a+b,0)/arr.length;
+  const avg1 = mean(totals1), avg2 = mean(totals2);
+  const lastComplete = [...complete].sort((a,b)=>a.date<b.date?1:-1)[0];
+  const lastT1 = lastComplete.scores.p1.reduce((a,b)=>a+b,0);
+  const lastT2 = lastComplete.scores.p2.reduce((a,b)=>a+b,0);
+  const dev1 = lastT1 - avg1, dev2 = lastT2 - avg2;
+  const devText = n => n<0 ? `${Math.abs(n).toFixed(1)} below their average (better)` : (n>0 ? `${n.toFixed(1)} above their average (worse)` : 'right on their average');
+
+  let html = '';
+  html += `Closest battle: <b>${closest.date}</b> (${closest.t1}–${closest.t2}, margin of ${closest.margin})<br>`;
+  html += `Biggest blowout: <b>${biggest.date}</b> (${biggest.t1}–${biggest.t2}, margin of ${biggest.margin})<br>`;
+  html += `On ${lastComplete.date}, ${settings.p1Name} was ${devText(dev1)}.<br>`;
+  html += `On ${lastComplete.date}, ${settings.p2Name} was ${devText(dev2)}.`;
+  $('funStats').innerHTML = html;
+}
+
+// ---- Weekly trend chart (inline SVG, no library) ----
+function renderWeekChart(complete){
+  const today = pstDateString();
+  const weekStart = mondayOf(today);
+  const days = [];
+  for(let i=0;i<7;i++){
+    const d = new Date(weekStart+'T00:00:00');
+    d.setDate(d.getDate()+i);
+    days.push(d.toISOString().slice(0,10));
+  }
+  const byDate = {};
+  complete.forEach(r=>{ byDate[r.date] = r; });
+
+  const w=640, h=200, padL=34, padR=12, padT=16, padB=24;
+  const pts1=[], pts2=[], labels=[];
+  let maxVal = 10;
+  days.forEach(d=>{
+    const r = byDate[d];
+    if(r){
+      const t1=r.scores.p1.reduce((a,b)=>a+b,0), t2=r.scores.p2.reduce((a,b)=>a+b,0);
+      maxVal = Math.max(maxVal, t1, t2);
+    }
+  });
+  const xFor = i => padL + (i/(days.length-1))*(w-padL-padR);
+  const yFor = v => padT + (1 - v/maxVal)*(h-padT-padB);
+
+  days.forEach((d,i)=>{
+    const r = byDate[d];
+    labels.push(`<text x="${xFor(i)}" y="${h-6}" font-size="10" text-anchor="middle" fill="var(--sub)">${dow(d)}</text>`);
+    if(r){
+      const t1=r.scores.p1.reduce((a,b)=>a+b,0), t2=r.scores.p2.reduce((a,b)=>a+b,0);
+      pts1.push(`${xFor(i)},${yFor(t1)}`);
+      pts2.push(`${xFor(i)},${yFor(t2)}`);
+    }
+  });
+
+  const hasData = pts1.length>0;
+  const gridLines = [0,0.25,0.5,0.75,1].map(f=>{
+    const y = padT + f*(h-padT-padB);
+    const val = Math.round(maxVal*(1-f));
+    return `<line x1="${padL}" y1="${y}" x2="${w-padR}" y2="${y}" stroke="var(--line)" stroke-width="1"/><text x="2" y="${y+3}" font-size="9" fill="var(--sub)">${val}</text>`;
+  }).join('');
+
+  const svg = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;">
+    ${gridLines}
+    ${hasData ? `<polyline points="${pts1.join(' ')}" fill="none" stroke="var(--accent)" stroke-width="2"/>` : ''}
+    ${hasData ? `<polyline points="${pts2.join(' ')}" fill="none" stroke="var(--lose)" stroke-width="2"/>` : ''}
+    ${labels.join('')}
+  </svg>
+  <div class="small" style="margin-top:6px;">
+    <span style="color:var(--accent);font-weight:700;">●</span> ${settings.p1Name}
+    &nbsp;&nbsp;<span style="color:var(--lose);font-weight:700;">●</span> ${settings.p2Name}
+  </div>`;
+  $('weekChart').innerHTML = hasData ? svg : '<div class="small">No complete rounds yet this week.</div>';
+}
+
+// ---- Evening reminder (best-effort; only fires while this page is open) ----
+// True "app closed" push notifications need a server to trigger them (e.g.
+// Firebase Cloud Messaging + Cloud Functions on a paid plan). Without that,
+// this is the honest version: if you have this tab open or in the background
+// after 6pm PST and haven't logged today, it nudges you via a Notification
+// and an on-page banner.
+function enableReminders(){
+  if(!('Notification' in window)){ $('saveMsg').textContent='Notifications not supported in this browser.'; return; }
+  Notification.requestPermission().then(perm=>{
+    $('notifBtn').textContent = perm==='granted' ? 'Reminders enabled' : 'Reminders blocked — check browser settings';
+  });
+}
+function checkReminder(){
+  const today = pstDateString();
+  const p = pstNow();
+  const todays = rounds.find(r=>r.date===today);
+  const myPlayer = $('whoAmI').value;
+  const iLogged = !!(todays && todays.scores && todays.scores[myPlayer]);
+  const pastSix = (p.hour >= 18);
+  const shouldRemind = pastSix && !iLogged;
+
+  $('reminderBanner').classList.toggle('hide', !shouldRemind);
+  if(shouldRemind){
+    $('reminderText').textContent = `You haven't logged today's scores yet — don't forget before the 1am PST forfeit cutoff!`;
+  }
+
+  if(shouldRemind && 'Notification' in window && Notification.permission==='granted'){
+    const flagKey = 'remindedOn_'+today+'_'+myPlayer;
+    if(!localStorage.getItem(flagKey)){
+      new Notification('LinkedIn Games Tracker', { body: "You haven't logged today's scores yet." });
+      localStorage.setItem(flagKey, '1');
+    }
+  }
 }
 
 $('entryDate').value = pstDateString();
@@ -256,10 +464,28 @@ buildScoreInputs($('myInputs'), gamesForDate($('entryDate').value));
 $('entryDate').addEventListener('change', ()=>{
   buildScoreInputs($('myInputs'), gamesForDate($('entryDate').value));
 });
+
+// Remember which player this device/browser usually logs as, so reminders
+// know whom to nag. Purely local — doesn't affect what gets saved to Firestore.
+const savedPlayer = localStorage.getItem('myPlayer');
+if(savedPlayer) $('whoAmI').value = savedPlayer;
+$('whoAmI').addEventListener('change', ()=>{
+  localStorage.setItem('myPlayer', $('whoAmI').value);
+  checkReminder();
+});
+
+if('Notification' in window && Notification.permission==='granted'){
+  $('notifBtn').textContent = 'Reminders enabled';
+}
+
 applySettings(FIXED_SETTINGS);
 render();
 db.collection('rounds').onSnapshot(snap=>{ rounds = snap.docs.map(d=>d.data()); render(); });
-setInterval(render, 60000); // re-check forfeit deadlines once a minute even with no new data
+setInterval(render, 60000); // re-check forfeit deadlines & reminders once a minute
+
+if('serviceWorker' in navigator){
+  navigator.serviceWorker.register('service-worker.js').catch(()=>{});
+}
 </script>
 </body>
 </html>
