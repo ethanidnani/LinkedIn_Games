@@ -188,6 +188,10 @@ function applySettings(s){
 
 async function saveRound(){
   const date=$('entryDate').value; if(!date){ $('saveMsg').textContent='Pick a date first.'; return; }
+  if(forfeitDeadlinePassed(date)){
+    $('saveMsg').textContent = `${date} is locked — scores can only be entered until 1am PST the next day.`;
+    return;
+  }
   const who = $('whoAmI').value;
   const games = gamesForDate(date);
   const scores = games.map((g,i)=>Number($('myInputs_'+i).value));
