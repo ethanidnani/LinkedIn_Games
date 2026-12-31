@@ -56,24 +56,34 @@ td:first-child,th:first-child{text-align:left;}
 <div class="wrap">
   <h1>LinkedIn Games Tracker</h1>
   <div class="tag" id="subtitle">Loading…</div>
+
+  <div id="loginCard" class="card hide">
+    <h2>Sign in</h2>
+    <label>Email</label>
+    <input type="email" id="loginEmail" autocomplete="username">
+    <label style="margin-top:10px">Password</label>
+    <input type="password" id="loginPassword" autocomplete="current-password">
+    <button onclick="doSignIn()">Sign in</button>
+    <div id="loginError" class="small" style="color:var(--lose);margin-top:8px;"></div>
+  </div>
+
+  <div id="appContent" class="hide">
+
   <div id="reminderBanner" class="card hide" style="border-color:var(--lose);">
     <span class="small" id="reminderText" style="font-size:.9rem;"></span>
   </div>
 
   <div class="card">
     <h2>Log today's scores</h2>
+    <div id="signedInAs" class="small" style="margin-bottom:10px;"></div>
     <label>Date</label>
     <input type="date" id="entryDate">
-    <label style="margin-top:10px">Who's entering?</label>
-    <select id="whoAmI" style="width:100%;padding:9px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-family:-apple-system,sans-serif;font-size:.95rem;">
-      <option value="p1" id="whoOpt1">Player 1</option>
-      <option value="p2" id="whoOpt2">Player 2</option>
-    </select>
     <div class="playerblock"><div class="games-grid" id="myInputs"></div></div>
     <button onclick="saveRound()">Save scores</button>
     <span id="saveMsg" class="small"></span>
     <div style="margin-top:10px;">
       <button type="button" class="settings-toggle" style="float:none;" id="notifBtn" onclick="enableReminders()">Enable evening reminders</button>
+      <button type="button" class="settings-toggle" style="float:right;" onclick="doSignOut()">Sign out</button>
     </div>
   </div>
 
@@ -113,11 +123,14 @@ td:first-child,th:first-child{text-align:left;}
     <h2>Fun stats</h2>
     <div id="funStats" class="small" style="font-size:.9rem;line-height:1.7;"></div>
   </div>
+
+  </div><!-- /#appContent -->
 </div>
 
 <!-- Firebase (free tier): https://console.firebase.google.com -->
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script>
 const firebaseConfig = {
   apiKey: "AIzaSyAzUUDXvejhaOKT-CYt9_GXyWNzeHkMFHo",
@@ -131,8 +144,24 @@ const firebaseConfig = {
 
 firebase.initializeApp(firebaseConfig);
 const db = firebase.firestore();
+const auth = firebase.auth();
 
 const FIXED_SETTINGS = { p1Name: "Ethan", p2Name: "Ryan" };
+
+// ---- Auth: these UIDs come from Firebase console > Authentication > Users,
+// after you create exactly two accounts (one per player) and enable the
+// Email/Password sign-in method. Paste each person's real UID in below —
+// this is what ties a login to "p1" vs "p2" and is also referenced by name
+// in the Firestore security rules, so the two must match.
+const ETHAN_UID = "TR8Mu7BIRaazYnSqe14AA7n8TTH2";
+const RYAN_UID = "terrHLi7IZNJ4WIkRClNJK7YbbB3";
+function playerForUid(uid){
+  if(uid===ETHAN_UID) return 'p1';
+  if(uid===RYAN_UID) return 'p2';
+  return null;
+}
+let currentPlayerKey = null;
+let unsubscribeRounds = null;
 
 // Game lineups: OLD_GAMES applies to rounds before the cutover date (unchanged,
 // so past history still lines up correctly). NEW_GAMES applies from the cutover
@@ -181,8 +210,6 @@ function buildScoreInputs(container, games){
 
 function applySettings(s){
   settings = s;
-  $('whoOpt1').textContent = settings.p1Name;
-  $('whoOpt2').textContent = settings.p2Name;
   $('subtitle').textContent = `${settings.p1Name} vs ${settings.p2Name} — daily puzzle scores, lowest wins`;
 }
 
@@ -192,13 +219,18 @@ async function saveRound(){
     $('saveMsg').textContent = `${date} is locked — scores can only be entered until 1am PST the next day.`;
     return;
   }
-  const who = $('whoAmI').value;
+  const who = currentPlayerKey;
   const games = gamesForDate(date);
   const scores = games.map((g,i)=>Number($('myInputs_'+i).value));
   if(scores.some(isNaN)){ $('saveMsg').textContent='Fill in all scores.'; return; }
-  await db.collection('rounds').doc(date).set({ date, scores:{ [who]: scores } }, { merge:true });
-  $('saveMsg').textContent='Saved — hidden until the other player logs too.';
-  setTimeout(()=>$('saveMsg').textContent='',3500);
+  try{
+    await db.collection('rounds').doc(date).set({ date, scores:{ [who]: scores } }, { merge:true });
+    $('saveMsg').textContent='Saved — hidden until the other player logs too.';
+  }catch(err){
+    // The Firestore rules only allow each player to write their own score once per day.
+    $('saveMsg').textContent = `Couldn't save — you may have already logged ${date}, and scores can't be changed once saved.`;
+  }
+  setTimeout(()=>$('saveMsg').textContent='',5000);
 }
 
 function dow(dateStr){ const d=new Date(dateStr+'T00:00:00'); return ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][d.getDay()]; }
@@ -475,10 +507,11 @@ function enableReminders(){
   });
 }
 function checkReminder(){
+  if(!currentPlayerKey) return;
   const today = pstDateString();
   const p = pstNow();
   const todays = rounds.find(r=>r.date===today);
-  const myPlayer = $('whoAmI').value;
+  const myPlayer = currentPlayerKey;
   const iLogged = !!(todays && todays.scores && todays.scores[myPlayer]);
   const pastSix = (p.hour >= 18);
   const shouldRemind = pastSix && !iLogged;
@@ -503,22 +536,53 @@ $('entryDate').addEventListener('change', ()=>{
   buildScoreInputs($('myInputs'), gamesForDate($('entryDate').value));
 });
 
-// Remember which player this device/browser usually logs as, so reminders
-// know whom to nag. Purely local — doesn't affect what gets saved to Firestore.
-const savedPlayer = localStorage.getItem('myPlayer');
-if(savedPlayer) $('whoAmI').value = savedPlayer;
-$('whoAmI').addEventListener('change', ()=>{
-  localStorage.setItem('myPlayer', $('whoAmI').value);
-  checkReminder();
-});
-
 if('Notification' in window && Notification.permission==='granted'){
   $('notifBtn').textContent = 'Reminders enabled';
 }
 
 applySettings(FIXED_SETTINGS);
-render();
-db.collection('rounds').onSnapshot(snap=>{ rounds = snap.docs.map(d=>d.data()); render(); });
+
+function doSignIn(){
+  const email = $('loginEmail').value.trim();
+  const password = $('loginPassword').value;
+  $('loginError').textContent = '';
+  auth.signInWithEmailAndPassword(email, password).catch(err=>{
+    $('loginError').textContent = 'Could not sign in — check your email and password.';
+  });
+}
+function doSignOut(){
+  auth.signOut();
+}
+
+auth.onAuthStateChanged(user=>{
+  if(unsubscribeRounds){ unsubscribeRounds(); unsubscribeRounds = null; }
+
+  if(!user){
+    currentPlayerKey = null;
+    $('loginCard').classList.remove('hide');
+    $('appContent').classList.add('hide');
+    return;
+  }
+
+  currentPlayerKey = playerForUid(user.uid);
+  if(!currentPlayerKey){
+    // Signed in, but this account isn't one of the two recognized players.
+    $('loginError').textContent = "This account isn't set up as a player — check the UID constants in the code.";
+    auth.signOut();
+    return;
+  }
+
+  $('loginCard').classList.add('hide');
+  $('appContent').classList.remove('hide');
+  $('signedInAs').textContent = `Signed in as ${currentPlayerKey==='p1'?settings.p1Name:settings.p2Name}`;
+
+  render();
+  unsubscribeRounds = db.collection('rounds').onSnapshot(snap=>{
+    rounds = snap.docs.map(d=>d.data());
+    render();
+  });
+});
+
 setInterval(render, 60000); // re-check forfeit deadlines & reminders once a minute
 
 if('serviceWorker' in navigator){
