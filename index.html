@@ -109,6 +109,12 @@ td:first-child,th:first-child{text-align:left;}
   </div>
 
   <div class="card">
+    <h2>Personal records</h2>
+    <div class="small" style="margin-bottom:8px;">Lowest (best) and highest (worst) score for each person</div>
+    <div class="scroll"><table id="recordsTable"><thead></thead><tbody></tbody></table></div>
+  </div>
+
+  <div class="card">
     <h2>Streaks</h2>
     <div id="streakLine" class="small" style="font-size:.95rem;"></div>
   </div>
@@ -117,6 +123,12 @@ td:first-child,th:first-child{text-align:left;}
     <h2>This week's trend</h2>
     <div class="small" style="margin-bottom:8px;">Total score per day, lower is better</div>
     <div id="weekChart"></div>
+  </div>
+
+  <div class="card">
+    <h2>Wins by game</h2>
+    <div class="small" style="margin-bottom:8px;">Times each of you had the lower score on that game (ties count for neither)</div>
+    <div id="gameWinsChart"></div>
   </div>
 
   <div class="card">
@@ -336,7 +348,9 @@ function render(){
 
   renderStreaks(decided);
   renderFunStats(complete);
+  renderRecords(complete);
   renderWeekChart(complete);
+  renderGameWinsChart(complete);
   checkReminder();
 }
 
@@ -402,6 +416,44 @@ function renderFunStats(complete){
   html += `On ${lastComplete.date}, ${settings.p1Name} was ${devText(dev1)}.<br>`;
   html += `On ${lastComplete.date}, ${settings.p2Name} was ${devText(dev2)}.`;
   $('funStats').innerHTML = html;
+}
+
+// ---- Personal records: lowest and highest score per person ----
+// One row for the daily total, then one row per game. Only complete rounds
+// (both players logged) count, so nothing is revealed early.
+function renderRecords(complete){
+  const thead = `<tr><th></th><th>${settings.p1Name}<br>low</th><th>${settings.p1Name}<br>high</th><th>${settings.p2Name}<br>low</th><th>${settings.p2Name}<br>high</th></tr>`;
+  $('recordsTable').querySelector('thead').innerHTML = thead;
+
+  if(!complete.length){
+    $('recordsTable').querySelector('tbody').innerHTML = '<tr><td class="small" colspan="5">No complete rounds yet</td></tr>';
+    return;
+  }
+
+  const newRec = ()=>({lo:null, hi:null});
+  const update = (rec, value, date)=>{
+    if(!rec.lo || value<rec.lo.value) rec.lo = {value, date};
+    if(!rec.hi || value>rec.hi.value) rec.hi = {value, date};
+  };
+  const totals = {p1:newRec(), p2:newRec()};
+  const perGame = NEW_GAMES.map(()=>({p1:newRec(), p2:newRec()}));
+
+  complete.forEach(r=>{
+    const games = gamesForDate(r.date);
+    ['p1','p2'].forEach(p=>{
+      update(totals[p], r.scores[p].reduce((a,b)=>a+b,0), r.date);
+      games.forEach((g,i)=>{
+        update(perGame[NEW_GAMES.indexOf(g)][p], r.scores[p][i], r.date);
+      });
+    });
+  });
+
+  const cell = x => x ? `${x.value}<br><span class="small">${x.date.slice(5)}</span>` : '–';
+  const row = (label, rec) => `<tr><td>${label}</td><td>${cell(rec.p1.lo)}</td><td>${cell(rec.p1.hi)}</td><td>${cell(rec.p2.lo)}</td><td>${cell(rec.p2.hi)}</td></tr>`;
+
+  $('recordsTable').querySelector('tbody').innerHTML =
+    row('<b>Daily total</b>', totals) +
+    NEW_GAMES.map((g,i)=>row(g, perGame[i])).join('');
 }
 
 // ---- Weekly trend chart (inline SVG, no library) ----
@@ -492,6 +544,59 @@ function renderWeekChart(complete){
     &nbsp;&nbsp;<span style="opacity:.6;">– – –</span> their typical score for that day of week
   </div>`;
   $('weekChart').innerHTML = hasData ? svg : '<div class="small">No complete rounds yet this week.</div>';
+}
+
+// ---- Wins by game: grouped bar chart (inline SVG, no library) ----
+// For every game, count the rounds where each player had the strictly lower
+// score. Ties count for neither. Only complete rounds are used.
+function renderGameWinsChart(complete){
+  const wins = NEW_GAMES.map(()=>({p1:0, p2:0}));
+  complete.forEach(r=>{
+    const games = gamesForDate(r.date);
+    games.forEach((g,i)=>{
+      const idx = NEW_GAMES.indexOf(g);
+      const a = r.scores.p1[i], b = r.scores.p2[i];
+      if(a<b) wins[idx].p1++; else if(b<a) wins[idx].p2++;
+    });
+  });
+
+  const mostWins = Math.max(0, ...wins.map(x=>Math.max(x.p1, x.p2)));
+  if(mostWins===0){
+    $('gameWinsChart').innerHTML = '<div class="small">No game wins to show yet.</div>';
+    return;
+  }
+
+  const step = mostWins<=5 ? 1 : Math.ceil(mostWins/5);
+  const top = Math.ceil(mostWins/step)*step;
+  const w=640, h=220, padL=30, padR=12, padT=18, padB=30;
+  const plotH = h-padT-padB;
+  const groupW = (w-padL-padR)/NEW_GAMES.length;
+  const barW = Math.min(34, groupW*0.3);
+  const yFor = v => padT + (1 - v/top)*plotH;
+
+  let grid = '';
+  for(let v=0; v<=top; v+=step){
+    const y = yFor(v);
+    grid += `<line x1="${padL}" y1="${y}" x2="${w-padR}" y2="${y}" stroke="var(--line)" stroke-width="1"/><text x="2" y="${y+3}" font-size="9" fill="var(--sub)">${v}</text>`;
+  }
+
+  let bars = '';
+  NEW_GAMES.forEach((g,i)=>{
+    const cx = padL + groupW*i + groupW/2;
+    [['p1', cx-barW-1, 'var(--accent)'], ['p2', cx+1, 'var(--lose)']].forEach(([p, x, color])=>{
+      const v = wins[i][p];
+      const y = yFor(v);
+      bars += `<rect x="${x}" y="${y}" width="${barW}" height="${padT+plotH-y}" rx="3" fill="${color}"/>`;
+      bars += `<text x="${x+barW/2}" y="${y-4}" font-size="11" font-weight="700" text-anchor="middle" fill="var(--text)">${v}</text>`;
+    });
+    bars += `<text x="${cx}" y="${h-10}" font-size="10" text-anchor="middle" fill="var(--sub)">${g}</text>`;
+  });
+
+  $('gameWinsChart').innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;">${grid}${bars}</svg>
+  <div class="small" style="margin-top:6px;">
+    <span style="color:var(--accent);font-weight:700;">●</span> ${settings.p1Name}
+    &nbsp;&nbsp;<span style="color:var(--lose);font-weight:700;">●</span> ${settings.p2Name}
+  </div>`;
 }
 
 // ---- Evening reminder (best-effort; only fires while this page is open) ----
