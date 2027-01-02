@@ -109,12 +109,6 @@ td:first-child,th:first-child{text-align:left;}
   </div>
 
   <div class="card">
-    <h2>Personal records</h2>
-    <div class="small" style="margin-bottom:8px;">Lowest (best) and highest (worst) score for each person</div>
-    <div class="scroll"><table id="recordsTable"><thead></thead><tbody></tbody></table></div>
-  </div>
-
-  <div class="card">
     <h2>Streaks</h2>
     <div id="streakLine" class="small" style="font-size:.95rem;"></div>
   </div>
@@ -129,6 +123,12 @@ td:first-child,th:first-child{text-align:left;}
     <h2>Wins by game</h2>
     <div class="small" style="margin-bottom:8px;">Times each of you had the lower score on that game (ties count for neither)</div>
     <div id="gameWinsChart"></div>
+  </div>
+
+  <div class="card">
+    <h2>Personal records</h2>
+    <div class="small" style="margin-bottom:8px;">Lowest (best) and highest (worst) score for each person</div>
+    <div class="scroll"><table id="recordsTable"><thead></thead><tbody></tbody></table></div>
   </div>
 
   <div class="card">
@@ -422,7 +422,9 @@ function renderFunStats(complete){
 // One row for the daily total, then one row per game. Only complete rounds
 // (both players logged) count, so nothing is revealed early.
 function renderRecords(complete){
-  const thead = `<tr><th></th><th>${settings.p1Name}<br>low</th><th>${settings.p1Name}<br>high</th><th>${settings.p2Name}<br>low</th><th>${settings.p2Name}<br>high</th></tr>`;
+  const divider = 'border-left:1px solid var(--line);';
+  const thead = `<tr><th></th><th colspan="2">Best scores (lowest)</th><th colspan="2" style="${divider}">Worst scores (highest)</th></tr>`
+    + `<tr><th></th><th>${settings.p1Name}</th><th>${settings.p2Name}</th><th style="${divider}">${settings.p1Name}</th><th>${settings.p2Name}</th></tr>`;
   $('recordsTable').querySelector('thead').innerHTML = thead;
 
   if(!complete.length){
@@ -449,7 +451,7 @@ function renderRecords(complete){
   });
 
   const cell = x => x ? `${x.value}<br><span class="small">${x.date.slice(5)}</span>` : '–';
-  const row = (label, rec) => `<tr><td>${label}</td><td>${cell(rec.p1.lo)}</td><td>${cell(rec.p1.hi)}</td><td>${cell(rec.p2.lo)}</td><td>${cell(rec.p2.hi)}</td></tr>`;
+  const row = (label, rec) => `<tr><td>${label}</td><td>${cell(rec.p1.lo)}</td><td>${cell(rec.p2.lo)}</td><td style="${divider}">${cell(rec.p1.hi)}</td><td>${cell(rec.p2.hi)}</td></tr>`;
 
   $('recordsTable').querySelector('tbody').innerHTML =
     row('<b>Daily total</b>', totals) +
